@@ -61,7 +61,7 @@ SYNC_TOKEN=<your-token>
 No install needed — `npx` downloads and runs the agent directly:
 
 ```bash
-npx @danforthh/aimprint-sync
+npx @danforthh/aimprint-sync@latest
 ```
 
 ### 5. Automate (optional)
@@ -74,7 +74,7 @@ Add to `~/.claude/settings.json` to sync automatically after every Claude Code s
     "Stop": [{
       "hooks": [{
         "type": "command",
-        "command": "npx @danforthh/aimprint-sync"
+        "command": "npx @danforthh/aimprint-sync@latest"
       }]
     }]
   }
@@ -83,6 +83,15 @@ Add to `~/.claude/settings.json` to sync automatically after every Claude Code s
 
 ### Multiple machines
 Repeat steps 2–4 on each machine using the same sync token. All machines appear separately in the "machine" filter.
+
+### Upgrading from sync 1.0.x
+Sync 1.1.0 adds session length, subagent, skill and MCP data, and prices 1-hour cache writes correctly. Run this once on each machine to load your history, and use `@latest` in your Stop hook command so later updates apply automatically:
+
+```bash
+npx @danforthh/aimprint-sync@latest --backfill
+```
+
+Only transcripts Claude Code still keeps on disk (about 30 days by default) can be backfilled.
 
 > **Existing git clone users:** the agent falls back to `sync/.env` automatically — no migration needed.
 

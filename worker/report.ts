@@ -62,6 +62,7 @@ export async function rebuildRollup(db: D1Database, userId: string, repriceSql: 
        GROUP BY session_id, date, model, is_sidechain, request_category, machine, project, COALESCE(ticket, '')`
     ).bind(userId),
     ...repriceSql.map(sql => db.prepare(sql).bind(userId)),
+    db.prepare("UPDATE users SET backfilled_at = datetime('now') WHERE user_id = ?").bind(userId),
   ])
 }
 

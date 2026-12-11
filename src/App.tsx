@@ -29,6 +29,7 @@ import CostSimulatorCard  from './components/CostSimulatorCard'
 import TopSessionsCard    from './components/TopSessionsCard'
 import SessionTable       from './components/SessionTable'
 import SubagentShareChart from './components/SubagentShareChart'
+import BackfillBanner     from './components/BackfillBanner'
 import SessionSpreadChart from './components/SessionSpreadChart'
 import EfficiencyCharts   from './components/EfficiencyCharts'
 import SubagentTypesCard  from './components/SubagentTypesCard'
@@ -253,6 +254,8 @@ export default function App() {
             {error}
           </div>
         )}
+
+        {filtersData.needs_backfill && !viewAsUser && <BackfillBanner />}
 
         {/* Summary */}
         <SummaryCards totals={totals} totalsPrev={totalsPrev} cacheSavingsUsd={cacheSavings} />

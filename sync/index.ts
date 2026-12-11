@@ -69,7 +69,10 @@ const REAL_PROJECTS_DIR = (() => {
 const MACHINE = os.hostname()
 const BATCH_SIZE = 100
 const FACTS_BATCH = 50   // sessions per facts post (Worker caps at 200)
-const BACKFILL = process.argv.includes('--backfill')
+// A fresh install (no cursors yet) reads every transcript anyway: run it as a backfill so the Worker rebuilds
+// the rollup and records the backfill (which hides the dashboard's "run --backfill" banner).
+// ponytail: a new machine of an existing user also counts, even if their first machine never backfilled.
+const BACKFILL = process.argv.includes('--backfill') || Object.keys(loadCursors()).length === 0
 
 
 // ── Line ending detection ─────────────────────────────────────────────────────
@@ -369,7 +372,7 @@ async function main() {
   const cursors: Record<string, number> = BACKFILL ? {} : loadCursors()
   const facts = new Facts(BACKFILL)
   if (!BACKFILL && !facts.hadState && Object.keys(cursors).length > 0)
-    console.log('Tip: run once with --backfill to load activity, subagent, skill and MCP history for past sessions.\n')
+    console.log('Tip: run once with --backfill (npx @danforthh/aimprint-sync@latest --backfill) to load activity, subagent, skill and MCP history for past sessions.\n')
   const allRecords = new Map<string, TokenRecord>()
   const allSessions = new Map<string, SessionAccum>()
 

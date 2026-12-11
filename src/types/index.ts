@@ -128,6 +128,7 @@ export interface FiltersData {
   tickets: string[]
   pricing?: Record<string, ModelPrice>   // $/MTok
   unpriced_models?: string[]             // costed at Sonnet 4.6 rates
+  needs_backfill?: boolean               // history only synced by pre-1.1.0 agents
 }
 
 // ── Trends / subagents / context ───────────────────────────────────────────────
