@@ -502,7 +502,13 @@ async function main() {
 
   if (BACKFILL && records.length > 0) {
     console.log('Rebuilding usage rollup...')
-    const res = await fetch(`${WORKER_URL}/ingest/rebuild`, { method: 'POST', headers: { 'X-Sync-Token': SYNC_TOKEN! } })
+    // only dates the backfill re-sent need rebuilding (each rollup row rebuilt costs D1 writes)
+    const since = records.reduce((m, r) => (r.date < m ? r.date : m), records[0].date)
+    const res = await fetch(`${WORKER_URL}/ingest/rebuild`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sync-Token': SYNC_TOKEN! },
+      body: JSON.stringify({ since }),
+    })
     if (!res.ok) throw new Error(`Rollup rebuild failed ${res.status}: ${await res.text()}`)
   }
 

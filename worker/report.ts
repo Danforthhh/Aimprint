@@ -29,7 +29,9 @@ export async function upsertTokenRecordsBackfill(
        cache_creation    = excluded.cache_creation,
        cache_creation_1h = excluded.cache_creation_1h,
        cost_usd          = excluded.cost_usd,
-       project           = excluded.project`
+       project           = excluded.project
+     WHERE token_usage.cache_creation_1h IS NOT excluded.cache_creation_1h OR token_usage.cost_usd <> excluded.cost_usd
+        OR token_usage.project <> excluded.project OR token_usage.cache_creation <> excluded.cache_creation`
   ).bind(
     r.request_id, userId, r.session_id, r.timestamp, r.date,
     r.machine, r.project, r.cwd ?? null, r.model, r.entrypoint ?? null,
@@ -43,13 +45,14 @@ export async function upsertTokenRecordsBackfill(
 }
 
 /**
- * Rebuilds one user's usage_rollup from token_usage, then reprices it from token sums (token_usage.cost_usd can
- * be stale: `npm run reprice` only ever repriced the rollup). One db.batch = one transaction, so the dashboard
- * never sees a half-built rollup.
+ * Rebuilds one user's usage_rollup from token_usage for dates >= since (the oldest date the backfill re-sent:
+ * older rows did not change), then reprices those rows from token sums (token_usage.cost_usd can be stale:
+ * `npm run reprice` only ever repriced the rollup). Scoping matters on the D1 free tier: every rollup row deleted
+ * and re-inserted costs ~6 rows written with its indexes. One db.batch = one transaction.
  */
-export async function rebuildRollup(db: D1Database, userId: string, repriceSql: string[]): Promise<void> {
+export async function rebuildRollup(db: D1Database, userId: string, since: string, repriceSql: string[]): Promise<void> {
   await db.batch([
-    db.prepare('DELETE FROM usage_rollup WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM usage_rollup WHERE user_id = ? AND date >= ?').bind(userId, since),
     db.prepare(
       `INSERT INTO usage_rollup
         (user_id, session_id, date, model, is_sidechain, request_category, machine, project, ticket,
@@ -58,10 +61,10 @@ export async function rebuildRollup(db: D1Database, userId: string, repriceSql: 
        SELECT user_id, session_id, date, model, is_sidechain, request_category, machine, project, COALESCE(ticket, ''),
               MIN(git_branch), MAX(timestamp), COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read),
               SUM(cache_creation), SUM(COALESCE(cache_creation_1h, 0)), SUM(cost_usd)
-       FROM token_usage WHERE user_id = ?
+       FROM token_usage WHERE user_id = ? AND date >= ?
        GROUP BY session_id, date, model, is_sidechain, request_category, machine, project, COALESCE(ticket, '')`
-    ).bind(userId),
-    ...repriceSql.map(sql => db.prepare(sql).bind(userId)),
+    ).bind(userId, since),
+    ...repriceSql.map(sql => db.prepare(sql).bind(userId, since)),
     db.prepare("UPDATE users SET backfilled_at = datetime('now') WHERE user_id = ?").bind(userId),
   ])
 }
@@ -130,11 +133,13 @@ export async function upsertFacts(db: D1Database, userId: string, facts: Session
     if (f.title) stmts.push(db.prepare(
       `INSERT INTO session_meta (session_id, user_id, category, category_source, title, updated_at)
        VALUES (?, ?, 'other', 'auto', ?, ?)
-       ON CONFLICT (session_id, user_id) DO UPDATE SET title = excluded.title`
+       ON CONFLICT (session_id, user_id) DO UPDATE SET title = excluded.title
+       WHERE session_meta.title IS NOT excluded.title`
     ).bind(f.session_id, userId, f.title, now))
     for (const d of f.days) stmts.push(db.prepare(
       `INSERT INTO session_day (user_id, session_id, date, active_s) VALUES (?,?,?,?)
-       ON CONFLICT (user_id, session_id, date) DO UPDATE SET active_s = excluded.active_s`
+       ON CONFLICT (user_id, session_id, date) DO UPDATE SET active_s = excluded.active_s
+       WHERE session_day.active_s <> excluded.active_s`
     ).bind(userId, f.session_id, d.date, d.active_s))
     for (const a of f.agents) stmts.push(db.prepare(
       `INSERT INTO agent_day (user_id, session_id, date, agent_type, model, spawns, requests, input_tokens,
@@ -144,14 +149,17 @@ export async function upsertFacts(db: D1Database, userId: string, facts: Session
          spawns = excluded.spawns, requests = excluded.requests, input_tokens = excluded.input_tokens,
          output_tokens = excluded.output_tokens, cache_read = excluded.cache_read,
          cache_creation = excluded.cache_creation, cache_creation_1h = excluded.cache_creation_1h,
-         cost_usd = excluded.cost_usd`
+         cost_usd = excluded.cost_usd
+       WHERE agent_day.requests <> excluded.requests OR agent_day.spawns <> excluded.spawns
+          OR agent_day.cost_usd <> excluded.cost_usd`
     ).bind(userId, f.session_id, a.date, a.agent_type, a.model, a.spawns, a.requests, a.input_tokens,
       a.output_tokens, a.cache_read, a.cache_creation, a.cache_creation_1h, a.cost_usd))
     for (const t of f.tools) stmts.push(db.prepare(
       `INSERT INTO tool_day (user_id, session_id, date, kind, name, uses, chars, typed, max_chars)
        VALUES (?,?,?,?,?,?,?,?,?)
        ON CONFLICT (user_id, session_id, date, kind, name) DO UPDATE SET
-         uses = excluded.uses, chars = excluded.chars, typed = excluded.typed, max_chars = excluded.max_chars`
+         uses = excluded.uses, chars = excluded.chars, typed = excluded.typed, max_chars = excluded.max_chars
+       WHERE tool_day.uses <> excluded.uses OR tool_day.chars <> excluded.chars OR tool_day.typed <> excluded.typed`
     ).bind(userId, f.session_id, t.date, t.kind, t.name, t.uses, t.chars, t.typed, t.max_chars))
   }
   for (let i = 0; i < stmts.length; i += 500) await db.batch(stmts.slice(i, i + 500))

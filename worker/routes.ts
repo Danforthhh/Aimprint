@@ -175,7 +175,13 @@ export const handleIngest: Handler = async (req, env) => {
 export const handleRebuildRollup: Handler = async (req, env) => {
   const userIdOrErr = await requireSyncToken(req, env)
   if (userIdOrErr instanceof Response) return userIdOrErr
-  await rebuildRollup(env.DB, userIdOrErr, repriceSql(true))
+  // since = oldest date the backfill re-sent; older 1.1.0 clients send no body → rebuild everything
+  let since = '0000-01-01'
+  try {
+    const b = await req.json() as { since?: unknown }
+    if (typeof b.since === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.since)) since = b.since
+  } catch { /* no body */ }
+  await rebuildRollup(env.DB, userIdOrErr, since, repriceSql(true))
   return json({ ok: true })
 }
 
