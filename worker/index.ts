@@ -5,6 +5,7 @@ import {
   handleCategoryTrend,
   handleCreateSyncToken, handleListSyncTokens, handleDeleteSyncToken,
   handleExportCsv, handleDeleteAccount, handleAdminUsers,
+  handleRebuildRollup, handleTrends, handleSubagents, handleContext,
 } from './routes'
 import type { D1Database } from './db'
 
@@ -66,6 +67,7 @@ export default {
       if (method === 'POST' && path === '/ingest') {
         response = await handleIngest(request, env)
       }
+      else if (method === 'POST' && path === '/ingest/rebuild')      response = await handleRebuildRollup(request, env)
 
       // ── Dashboard API ──────────────────────────────────────────────────────
       else if (method === 'GET'  && path === '/api/usage')            response = await handleUsage(request, env)
@@ -74,6 +76,9 @@ export default {
       else if (method === 'GET'  && path === '/api/sidechain')        response = await handleSidechain(request, env)
       else if (method === 'GET'  && path === '/api/filters')     response = await handleFilters(request, env)
       else if (method === 'GET'  && path === '/api/export/csv')  response = await handleExportCsv(request, env)
+      else if (method === 'GET'  && path === '/api/trends')      response = await handleTrends(request, env)
+      else if (method === 'GET'  && path === '/api/subagents')   response = await handleSubagents(request, env)
+      else if (method === 'GET'  && path === '/api/context')     response = await handleContext(request, env)
 
       // /api/breakdown/:dim
       else {

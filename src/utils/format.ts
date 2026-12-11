@@ -15,3 +15,8 @@ export function fmtCost(usd: number): string {
   if (usd >= 1000) return `$${(usd / 1000).toFixed(1)}k`
   return `$${usd.toFixed(2)}`
 }
+
+/** Short axis label for a trend period: 'YYYY-MM-DD' → 'MM-DD', '2026-W49' → 'W49', 'YYYY-MM' kept. */
+export function fmtPeriod(p: string): string {
+  return p.length === 7 ? p : p.slice(5)
+}

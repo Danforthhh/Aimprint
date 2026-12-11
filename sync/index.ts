@@ -4,7 +4,9 @@
  * Scans ~/.claude/projects/, parses JSONL session logs, classifies sessions,
  * and pushes new records to the Aimprint Cloudflare Worker.
  *
- * Usage: npx @danforthh/aimprint-sync
+ * Usage: npx @danforthh/aimprint-sync [--backfill]
+ *   --backfill  re-read every transcript from the start: fixes rows synced by older versions (1h cache-write
+ *               pricing, worktree project names), rebuilds your rollup, and resends all session facts.
  * Config: ~/.aimprint  (WORKER_URL, SYNC_TOKEN)
  */
 
@@ -14,6 +16,7 @@ import os from 'node:os'
 import readline from 'node:readline'
 import { loadCursors, saveCursors } from './cursor'
 import { classify, classifyRequest, type ClassifyInput, type ToolCounts } from './classifier'
+import { Facts, projectName, type FactsPayload } from './facts'
 
 // ── Load env ──────────────────────────────────────────────────────────────────
 // Check ~/.aimprint first (npx usage), fall back to sync/.env (git clone usage)
@@ -65,6 +68,9 @@ const REAL_PROJECTS_DIR = (() => {
 })()
 const MACHINE = os.hostname()
 const BATCH_SIZE = 100
+const FACTS_BATCH = 50   // sessions per facts post (Worker caps at 200)
+const BACKFILL = process.argv.includes('--backfill')
+
 
 // ── Line ending detection ─────────────────────────────────────────────────────
 
@@ -107,6 +113,7 @@ interface JLine {
       output_tokens?: number
       cache_read_input_tokens?: number
       cache_creation_input_tokens?: number
+      cache_creation?: { ephemeral_1h_input_tokens?: number }
     }
     content?: Array<{ type: string; name?: string; input?: Record<string, unknown> }>
   }
@@ -152,6 +159,7 @@ interface TokenRecord {
   output_tokens: number
   cache_read: number
   cache_creation: number
+  cache_creation_1h: number
   is_sidechain: number
   cost_usd: number
   request_category: string  // '' = inherit session category at query time
@@ -162,6 +170,7 @@ interface TokenRecord {
 async function parseFile(
   filePath: string,
   offset: number,
+  facts: Facts,
 ): Promise<{ records: Map<string, TokenRecord>; sessions: Map<string, SessionAccum>; newOffset: number }> {
   const stat = fs.statSync(filePath)
   if (stat.size <= offset) return { records: new Map(), sessions: new Map(), newOffset: offset }
@@ -183,6 +192,7 @@ async function parseFile(
 
     let d: JLine
     try { d = JSON.parse(line) } catch { continue }
+    facts.ingest(d, filePath, filePath.includes(`${path.sep}subagents${path.sep}`))
 
     const sid = d.sessionId ?? ''
     if (!sid) continue
@@ -264,7 +274,7 @@ async function parseFile(
         if (!sess.firstMessageAt || tsMs < new Date(sess.firstMessageAt).getTime()) sess.firstMessageAt = d.timestamp
         if (!sess.lastMessageAt  || tsMs > new Date(sess.lastMessageAt).getTime())  sess.lastMessageAt  = d.timestamp
 
-        const project = path.basename(d.cwd ?? sess.cwd ?? 'unknown')
+        const project = projectName(d.cwd ?? sess.cwd ?? 'unknown')
         const ticket  = extractTicket(d.gitBranch ?? sess.gitBranch)
         const ts      = d.timestamp ?? new Date().toISOString()
 
@@ -292,6 +302,7 @@ async function parseFile(
             output_tokens: output,
             cache_read:    cacheR,
             cache_creation: cacheC,
+            cache_creation_1h: Math.min(usage.cache_creation?.ephemeral_1h_input_tokens ?? 0, cacheC),
             is_sidechain:  d.isSidechain ? 1 : 0,
             cost_usd:      0,  // worker recomputes server-side from its own pricing table
             request_category: reqCategory,
@@ -306,29 +317,29 @@ async function parseFile(
 
 // ── POST to worker ────────────────────────────────────────────────────────────
 
-async function postBatch(records: TokenRecord[], sessions: SessionMeta[], attempt = 1): Promise<void> {
+async function postBatch(records: TokenRecord[], sessions: SessionMeta[], facts: FactsPayload[] = [], attempt = 1): Promise<void> {
   try {
     const res = await fetch(`${WORKER_URL}/ingest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Sync-Token': SYNC_TOKEN! },
-      body: JSON.stringify({ records, sessions }),
+      body: JSON.stringify({ records, sessions, facts, backfill: BACKFILL }),
     })
     if (!res.ok) {
       const text = await res.text()
       // Retry on server errors (5xx), not client errors (4xx)
       if (res.status >= 500 && attempt < 3) {
         await new Promise(r => setTimeout(r, 1000 * attempt))
-        return postBatch(records, sessions, attempt + 1)
+        return postBatch(records, sessions, facts, attempt + 1)
       }
       throw new Error(`Ingest failed ${res.status}: ${text}`)
     }
-    const result = await res.json() as { inserted: number; skipped: number }
-    console.log(`  → inserted: ${result.inserted}, skipped: ${result.skipped}`)
+    const result = await res.json() as { inserted: number; skipped: number; fact_rows?: number }
+    console.log(`  → inserted: ${result.inserted}, skipped: ${result.skipped}${result.fact_rows ? `, fact rows: ${result.fact_rows}` : ''}`)
   } catch (e) {
     if (attempt < 3 && e instanceof TypeError) {
       // Network error — retry with backoff
       await new Promise(r => setTimeout(r, 1000 * attempt))
-      return postBatch(records, sessions, attempt + 1)
+      return postBatch(records, sessions, facts, attempt + 1)
     }
     throw e
   }
@@ -354,7 +365,11 @@ async function main() {
     process.exit(1)
   }
 
-  const cursors = loadCursors()
+  // Backfill ignores cursors and facts state: everything is re-read and re-sent (the Worker overwrites).
+  const cursors: Record<string, number> = BACKFILL ? {} : loadCursors()
+  const facts = new Facts(BACKFILL)
+  if (!BACKFILL && !facts.hadState && Object.keys(cursors).length > 0)
+    console.log('Tip: run once with --backfill to load activity, subagent, skill and MCP history for past sessions.\n')
   const allRecords = new Map<string, TokenRecord>()
   const allSessions = new Map<string, SessionAccum>()
 
@@ -371,7 +386,7 @@ async function main() {
       } catch { continue }
       const offset = cursors[filePath] ?? 0
       try {
-        const { records, sessions, newOffset } = await parseFile(filePath, offset)
+        const { records, sessions, newOffset } = await parseFile(filePath, offset, facts)
         for (const [k, v] of records) allRecords.set(k, v)
         for (const [k, v] of sessions) {
           const existing = allSessions.get(k)
@@ -421,9 +436,11 @@ async function main() {
   }
 
   console.log(`Found ${allRecords.size} new request records across ${allSessions.size} sessions`)
+  const changedFacts = facts.changed()
 
-  if (allRecords.size === 0) {
+  if (allRecords.size === 0 && changedFacts.length === 0) {
     console.log('Nothing new to sync.')
+    facts.save()
     saveCursors(cursors)
     return
   }
@@ -452,7 +469,8 @@ async function main() {
       category: classify(input),
       category_source: 'auto',
       first_message: sess.firstMessage,
-      tool_summary: JSON.stringify({
+      // backfill re-reads whole sessions; the Worker adds tool_summary as a delta, so don't resend it
+      tool_summary: BACKFILL ? undefined : JSON.stringify({
         edit: sess.toolCounts.edit,
         bash: sess.toolCounts.bash,
         read: sess.toolCounts.read,
@@ -472,7 +490,22 @@ async function main() {
     console.log(`Posting batch ${Math.floor(i / BATCH_SIZE) + 1}/${totalBatches}...`)
     await postBatch(batch, i + BATCH_SIZE >= records.length ? sessionMetas : [])
   }
+  if (records.length === 0 && sessionMetas.length > 0) await postBatch([], sessionMetas)
 
+  for (let i = 0; i < changedFacts.length; i += FACTS_BATCH) {
+    console.log(`Posting session facts ${Math.floor(i / FACTS_BATCH) + 1}/${Math.ceil(changedFacts.length / FACTS_BATCH)}...`)
+    await postBatch([], [], changedFacts.slice(i, i + FACTS_BATCH))
+  }
+
+  if (BACKFILL && records.length > 0) {
+    console.log('Rebuilding usage rollup...')
+    const res = await fetch(`${WORKER_URL}/ingest/rebuild`, { method: 'POST', headers: { 'X-Sync-Token': SYNC_TOKEN! } })
+    if (!res.ok) throw new Error(`Rollup rebuild failed ${res.status}: ${await res.text()}`)
+  }
+
+  // facts state and cursors move together, only after everything was accepted
+  facts.markSent()
+  facts.save()
   saveCursors(cursors)
   console.log('\nSync complete.')
 }

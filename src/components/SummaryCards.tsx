@@ -5,6 +5,7 @@ import { fmtTokens, fmtCost } from '../utils/format'
 interface Props {
   totals: Totals
   totalsPrev: Totals
+  cacheSavingsUsd: number
 }
 
 interface CardProps {
@@ -28,7 +29,7 @@ function Card({ label, value, sub, sub2, color = 'text-white', badge }: CardProp
   )
 }
 
-export default function SummaryCards({ totals, totalsPrev }: Props) {
+export default function SummaryCards({ totals, totalsPrev, cacheSavingsUsd }: Props) {
   // "Active" tokens = tokens requiring real computation (excludes cache reads, which are
   // served cheaply and would otherwise dwarf the number, making it appear static)
   const active     = (totals.input ?? 0) + (totals.output ?? 0) + (totals.cache_creation ?? 0)
@@ -40,9 +41,6 @@ export default function SummaryCards({ totals, totalsPrev }: Props) {
   const prevCost      = totalsPrev?.cost_usd ?? 0
 
   const cacheEfficiency = grandTotal > 0 ? Math.round((cacheRead / grandTotal) * 100) : 0
-  // Sonnet: $3.00/M input - $0.30/M cache_read = $2.70/M saved per cache_read token (ref: worker/pricing.ts)
-  const CACHE_SAVINGS_PER_TOKEN = 2.70 / 1_000_000
-  const cacheSavingsUsd = cacheRead * CACHE_SAVINGS_PER_TOKEN
 
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -70,7 +68,7 @@ export default function SummaryCards({ totals, totalsPrev }: Props) {
         label="Cache efficiency"
         value={cacheEfficiency > 0 ? `${cacheEfficiency}%` : '—'}
         sub={`${fmtTokens(cacheRead, true)} tokens served from cache`}
-        sub2={cacheSavingsUsd > 0 ? `Est. ${fmtCost(cacheSavingsUsd)} saved (Sonnet rates)` : undefined}
+        sub2={cacheSavingsUsd > 0 ? `${fmtCost(cacheSavingsUsd)} saved vs. uncached input` : undefined}
         color="text-amber-400"
       />
     </div>

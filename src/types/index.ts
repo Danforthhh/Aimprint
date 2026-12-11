@@ -105,6 +105,20 @@ export interface Session {
   category_source: 'auto' | 'manual'
   tokens: number
   cost_usd: number
+  // Optional: absent until the Worker serving /api/sessions is updated
+  title?: string | null
+  first_date?: string
+  last_date?: string
+  agents?: number
+  sub_cost_usd?: number
+}
+
+export interface ModelPrice {
+  input: number
+  output: number
+  cacheRead: number
+  cacheCreation: number    // 5-minute-TTL cache write
+  cacheCreation1h: number
 }
 
 export interface FiltersData {
@@ -112,6 +126,41 @@ export interface FiltersData {
   models: string[]
   machines: string[]
   tickets: string[]
+  pricing?: Record<string, ModelPrice>   // $/MTok
+  unpriced_models?: string[]             // costed at Sonnet 4.6 rates
+}
+
+// ── Trends / subagents / context ───────────────────────────────────────────────
+
+export type Period = 'day' | 'week' | 'month'
+
+export interface TrendPoint {
+  period: string            // 'YYYY-MM-DD' | 'YYYY-Www' | 'YYYY-MM'
+  cost_usd: number
+  requests: number
+  output: number
+  cache_read_cost_usd: number
+  sub_cost_usd: number
+  spawns: number
+  sessions: number          // sessions with >= 5 min activity
+  brief: number             // sessions with < 5 min activity
+  active_s: [number, number, number] | null      // min, avg, max active seconds
+  session_cost: [number, number, number] | null  // min, avg, max $ per session
+}
+
+export interface SubagentsData {
+  total: { spawns: number; requests: number; output: number; cost_usd: number }
+  by_type:  { agent_type: string; spawns: number; requests: number; output: number; cost_usd: number }[]
+  by_model: { model: string; requests: number; cost_usd: number }[]
+}
+
+export interface ContextData {
+  skills:      { name: string; uses: number; typed: number; tokens: number }[]
+  mcp_servers: { server: string; uses: number; tokens: number }[]
+  mcp_tools:   { server: string; tool: string; uses: number; tokens: number }[]
+  tools:       { name: string; uses: number; tokens: number }[]
+  heatmap:     { period: string; kind: 'skill' | 'mcp'; name: string; uses: number; tokens: number }[]
+  largest:     { date: string; kind: 'skill' | 'mcp' | 'tool'; name: string; tokens: number; session_id: string }[]
 }
 
 export interface CategoryTrendPoint {

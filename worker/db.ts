@@ -114,6 +114,7 @@ export interface TokenRecord {
   output_tokens: number
   cache_read: number
   cache_creation: number
+  cache_creation_1h: number  // part of cache_creation written at the 1h TTL
   is_sidechain: number
   cost_usd: number
   request_category?: string  // '' = inherit session category at query time
@@ -134,35 +135,37 @@ export async function insertTokenRecords(
       `INSERT OR IGNORE INTO token_usage
         (request_id, user_id, session_id, timestamp, date, machine, project, cwd,
          model, entrypoint, git_branch, ticket,
-         input_tokens, output_tokens, cache_read, cache_creation, is_sidechain, cost_usd,
+         input_tokens, output_tokens, cache_read, cache_creation, cache_creation_1h, is_sidechain, cost_usd,
          request_category)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).bind(
       r.request_id, userId, r.session_id, r.timestamp, r.date,
       r.machine, r.project, r.cwd ?? null, r.model, r.entrypoint ?? null,
       r.git_branch ?? null, r.ticket ?? null,
-      r.input_tokens, r.output_tokens, r.cache_read, r.cache_creation,
+      r.input_tokens, r.output_tokens, r.cache_read, r.cache_creation, r.cache_creation_1h,
       r.is_sidechain, r.cost_usd,
       r.request_category ?? '',
     ),
     db.prepare(
       `INSERT INTO usage_rollup
         (user_id, session_id, date, model, is_sidechain, request_category, machine, project, ticket,
-         git_branch, last_timestamp, requests, input_tokens, output_tokens, cache_read, cache_creation, cost_usd)
-       SELECT ?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,? WHERE changes() > 0
+         git_branch, last_timestamp, requests, input_tokens, output_tokens, cache_read, cache_creation,
+         cache_creation_1h, cost_usd)
+       SELECT ?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,? WHERE changes() > 0
        ON CONFLICT (user_id, session_id, date, model, is_sidechain, request_category, machine, project, ticket) DO UPDATE SET
          requests       = requests + 1,
          input_tokens   = input_tokens + excluded.input_tokens,
          output_tokens  = output_tokens + excluded.output_tokens,
          cache_read     = cache_read + excluded.cache_read,
          cache_creation = cache_creation + excluded.cache_creation,
+         cache_creation_1h = cache_creation_1h + excluded.cache_creation_1h,
          cost_usd       = cost_usd + excluded.cost_usd,
          last_timestamp = MAX(last_timestamp, excluded.last_timestamp),
          git_branch     = COALESCE(usage_rollup.git_branch, excluded.git_branch)`
     ).bind(
       userId, r.session_id, r.date, r.model, r.is_sidechain, r.request_category ?? '',
       r.machine, r.project, r.ticket ?? '', r.git_branch ?? null, r.timestamp,
-      r.input_tokens, r.output_tokens, r.cache_read, r.cache_creation, r.cost_usd,
+      r.input_tokens, r.output_tokens, r.cache_read, r.cache_creation, r.cache_creation_1h, r.cost_usd,
     ),
   ])
 
@@ -249,7 +252,7 @@ export interface UsageFilters {
   ticket?: string
 }
 
-function buildWhere(f: UsageFilters): { clause: string; bindings: unknown[] } {
+export function buildWhere(f: UsageFilters): { clause: string; bindings: unknown[] } {
   const conditions: string[] = ['tu.user_id = ?']
   const bindings: unknown[] = [f.userId]
 
@@ -396,10 +399,16 @@ export async function querySessions(
             MIN(tu.git_branch) AS git_branch,
             MIN(NULLIF(tu.ticket, '')) AS ticket,
             MIN(tu.date)       AS date,
+            MIN(tu.date)       AS first_date,
+            MAX(tu.date)       AS last_date,
+            sm.title           AS title,
             COALESCE(sm.category, 'other')        AS category,
             COALESCE(sm.category_source, 'auto')  AS category_source,
             SUM(tu.input_tokens + tu.output_tokens + tu.cache_read + tu.cache_creation) AS tokens,
-            SUM(tu.cost_usd) AS cost_usd
+            SUM(tu.cost_usd) AS cost_usd,
+            SUM(CASE WHEN tu.is_sidechain = 1 THEN tu.cost_usd ELSE 0 END) AS sub_cost_usd,
+            (SELECT COALESCE(SUM(ad.spawns), 0) FROM agent_day ad
+              WHERE ad.user_id = tu.user_id AND ad.session_id = tu.session_id) AS agents
      FROM usage_rollup tu
      LEFT JOIN session_meta sm ON tu.session_id = sm.session_id AND tu.user_id = sm.user_id
      WHERE ${clause}
@@ -513,6 +522,9 @@ export async function deleteUserAccount(db: D1Database, userId: string): Promise
     db.prepare('DELETE FROM token_usage  WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM usage_rollup WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM session_meta WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM session_day  WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM agent_day    WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM tool_day     WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM sync_tokens  WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM users        WHERE user_id = ?').bind(userId),
   ])
