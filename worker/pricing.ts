@@ -70,7 +70,7 @@ export function estimateCost(
 
 /**
  * SQL that recomputes usage_rollup.cost_usd from token sums for every priced model.
- * userId given → statements scoped to that user with a `?` placeholder (bind userId); otherwise all users.
+ * scoped → statements limited to one user and dates >= since: bind (userId, since). Otherwise all users, all dates.
  * Stored model ids are raw from the logs; also matches the `[1m]` and `-YYYYMMDD` forms normalizeModel strips.
  * D1 caps GLOB patterns at 50 bytes, so the date suffix is matched on substr() rather than one long pattern.
  */
@@ -81,6 +81,6 @@ export function repriceSql(scoped: boolean): string[] {
     const dated = `(substr(model, 1, ${id.length + 1}) = '${id}-' AND substr(model, ${id.length + 2}) GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]')`
     return `UPDATE usage_rollup SET cost_usd = (input_tokens*${p.input} + output_tokens*${p.output} + cache_read*${p.cacheRead}` +
       ` + (cache_creation - cache_creation_1h)*${p.cacheCreation} + cache_creation_1h*${p.cacheCreation1h}) / 1000000.0 ` +
-      `WHERE ${scoped ? 'user_id = ? AND ' : ''}(model = '${id}' OR model = '${id}[1m]' OR ${dated});`
+      `WHERE ${scoped ? 'user_id = ? AND date >= ? AND ' : ''}(model = '${id}' OR model = '${id}[1m]' OR ${dated});`
   })
 }
