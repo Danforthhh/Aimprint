@@ -367,14 +367,18 @@ export const handleFilters: Handler = async (req, env) => {
   if (user instanceof Response) return user
 
   const effectiveUserId = resolveUserId(user, new URL(req.url), env.ADMIN_EMAIL)
-  const [projects, models, machines, tickets] = await Promise.all([
+  const [projects, models, machines, tickets, marker] = await Promise.all([
     queryDistinct(env.DB, effectiveUserId, 'project'),
     queryDistinct(env.DB, effectiveUserId, 'model'),
     queryDistinct(env.DB, effectiveUserId, 'machine'),
     queryTickets(env.DB, effectiveUserId),
+    env.DB.prepare('SELECT backfilled_at FROM users WHERE user_id = ?').bind(effectiveUserId)
+      .first<{ backfilled_at: string | null }>(),
   ])
   const unpriced_models = models.filter(m => !priceFor(m))
-  return json({ projects, models, machines, tickets, pricing: PRICING, unpriced_models })
+  // has data but never re-read its history with a 1.1.0+ agent → the dashboard shows the backfill banner
+  const needs_backfill = models.length > 0 && !marker?.backfilled_at
+  return json({ projects, models, machines, tickets, pricing: PRICING, unpriced_models, needs_backfill })
 }
 
 // ─── Sync token management ────────────────────────────────────────────────────

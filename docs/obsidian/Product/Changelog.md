@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.6.0 — 2026-12
+
+### Usage-report parity (sync 1.1.0)
+
+- **New views**: subagent share of cost per day/week/month, active time and cost per session (min/avg/max), cost efficiency, subagent cost by agent type and model, and a skills / MCP / built-in tools context card with a heatmap and readable connector names. Top sessions gain title, dates, agents and subagent cost
+- **Session facts** (migration 008): the sync agent keeps per-session state in `~/.claude-tracker/facts.json` and sends only changed rows as absolute values, so re-sends are idempotent
+- **Pricing**: 1-hour cache writes are priced at 2× input (all writes were priced at 1.25×); table refreshed from platform.claude.com, adding Fable 5.2, Mythos, Sonnet 5.5, Haiku 5.5, Opus 4/4.1 and Sonnet 4. Cache savings are computed per model
+- **Worktrees** count under their parent repo
+- **`--backfill`** re-reads all transcripts, rebuilds and reprices the user's rollup. A fresh install's first sync runs as a backfill
+- **Upgrade notice** (migration 009): users whose history was only synced by pre-1.1.0 agents see a banner asking them to run `npx @danforthh/aimprint-sync@latest --backfill` once per machine. Install instructions now use `@latest`, because `npx` keeps serving a cached old version otherwise
+
 ## v1.5.0 — 2026-09
 
 ### D1 free-tier quota fix + pricing refresh
