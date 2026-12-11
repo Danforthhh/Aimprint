@@ -1,5 +1,9 @@
 import { verifyFirebaseToken } from './auth'
-import { estimateCost } from './pricing'
+import { estimateCost, priceFor, repriceSql, PRICING } from './pricing'
+import {
+  upsertTokenRecordsBackfill, rebuildRollup, sanitizeFacts, upsertFacts, queryRollupGrain, queryCacheReadByModel, querySessionDays, queryAgentDays,
+  queryToolDays, buildTrends, buildSubagents, buildContext, cacheSavings, type Period,
+} from './report'
 import {
   upsertUser, lookupSyncToken, createSyncToken, listSyncTokens, deleteSyncToken,
   insertTokenRecords, upsertSessionMeta, updateSessionCategory,
@@ -92,9 +96,9 @@ export const handleIngest: Handler = async (req, env) => {
   if (userIdOrErr instanceof Response) return userIdOrErr
   const userId = userIdOrErr
 
-  let body: { records?: TokenRecord[]; sessions?: SessionMeta[] }
+  let body: { records?: TokenRecord[]; sessions?: SessionMeta[]; facts?: unknown; backfill?: boolean }
   try {
-    body = await req.json() as { records?: TokenRecord[]; sessions?: SessionMeta[] }
+    body = await req.json() as typeof body
   } catch {
     return err('Invalid JSON body', 400)
   }
@@ -114,9 +118,12 @@ export const handleIngest: Handler = async (req, env) => {
       typeof r.input_tokens  === 'number' && r.input_tokens  >= 0 &&
       typeof r.output_tokens === 'number' && r.output_tokens >= 0 &&
       typeof r.cache_read    === 'number' && r.cache_read    >= 0 &&
-      typeof r.cache_creation === 'number' && r.cache_creation >= 0
+      typeof r.cache_creation === 'number' && r.cache_creation >= 0 &&
+      (r.cache_creation_1h === undefined || (typeof r.cache_creation_1h === 'number' && r.cache_creation_1h >= 0))
     )
-    .map(r => ({
+    .map(r => {
+      const cc1h = Math.min(r.cache_creation_1h ?? 0, r.cache_creation)
+      return {
       request_id:       r.request_id,
       session_id:       r.session_id,
       timestamp:        r.timestamp,
@@ -132,14 +139,15 @@ export const handleIngest: Handler = async (req, env) => {
       output_tokens:    r.output_tokens,
       cache_read:       r.cache_read,
       cache_creation:   r.cache_creation,
+      cache_creation_1h: cc1h,
       // recompute server-side — never trust client-supplied cost
-      cost_usd:         estimateCost(typeof r.model === 'string' ? r.model : '', r.input_tokens, r.output_tokens, r.cache_read, r.cache_creation),
+      cost_usd:         estimateCost(typeof r.model === 'string' ? r.model : '', r.input_tokens, r.output_tokens, r.cache_read, r.cache_creation, cc1h),
       is_sidechain:     r.is_sidechain ? 1 : 0,
       // Clamp request_category to valid set; unknown/missing values stored as '' (inherits session category)
       request_category: (typeof r.request_category === 'string' && VALID_CATEGORIES.has(r.request_category))
         ? r.request_category
         : '',
-    }))
+    }})
 
   // Sanitize sessions — clamp to valid categories, bound free-text fields
   const sessions = rawSessions.map(s => ({
@@ -152,10 +160,63 @@ export const handleIngest: Handler = async (req, env) => {
     })(),
   }))
 
-  const { inserted, skipped } = await insertTokenRecords(env.DB, userId, records)
+  const { inserted, skipped } = body.backfill === true
+    ? await upsertTokenRecordsBackfill(env.DB, userId, records)
+    : await insertTokenRecords(env.DB, userId, records)
   await upsertSessionMeta(env.DB, userId, sessions)
+  const factRows = await upsertFacts(env.DB, userId, sanitizeFacts(body.facts))
 
-  return json({ inserted, skipped })
+  return json({ inserted, skipped, fact_rows: factRows })
+}
+
+// ─── POST /ingest/rebuild ─────────────────────────────────────────────────────
+// Called by `sync --backfill` after its records: rebuilds and reprices the caller's own usage_rollup.
+
+export const handleRebuildRollup: Handler = async (req, env) => {
+  const userIdOrErr = await requireSyncToken(req, env)
+  if (userIdOrErr instanceof Response) return userIdOrErr
+  await rebuildRollup(env.DB, userIdOrErr, repriceSql(true))
+  return json({ ok: true })
+}
+
+// ─── Usage-report views: /api/trends, /api/subagents, /api/context ────────────
+
+function reportFilters(url: URL, userId: string): UsageFilters {
+  const q = (k: string) => url.searchParams.get(k) ?? 'all'
+  return { userId, days: clampDays(url.searchParams.get('days') ?? '30'),
+    project: q('project'), model: q('model'), machine: q('machine'), category: q('category'), ticket: q('ticket') }
+}
+function period(url: URL): Period {
+  const p = url.searchParams.get('period')
+  return p === 'week' || p === 'month' ? p : 'day'
+}
+
+export const handleTrends: Handler = async (req, env) => {
+  const user = await requireFirebaseAuth(req, env)
+  if (user instanceof Response) return user
+  const url = new URL(req.url)
+  const f = reportFilters(url, resolveUserId(user, url, env.ADMIN_EMAIL))
+  const [grain, days, agents] = await Promise.all([
+    queryRollupGrain(env.DB, f), querySessionDays(env.DB, f), queryAgentDays(env.DB, f),
+  ])
+  return json({ periods: buildTrends(grain, days, agents, period(url)) })
+}
+
+export const handleSubagents: Handler = async (req, env) => {
+  const user = await requireFirebaseAuth(req, env)
+  if (user instanceof Response) return user
+  const url = new URL(req.url)
+  const f = reportFilters(url, resolveUserId(user, url, env.ADMIN_EMAIL))
+  return json(buildSubagents(await queryAgentDays(env.DB, f)))
+}
+
+export const handleContext: Handler = async (req, env) => {
+  const user = await requireFirebaseAuth(req, env)
+  if (user instanceof Response) return user
+  const url = new URL(req.url)
+  const f = reportFilters(url, resolveUserId(user, url, env.ADMIN_EMAIL))
+  const { rows, largest } = await queryToolDays(env.DB, f)
+  return json(buildContext(rows, largest, period(url)))
 }
 
 // ─── GET /api/usage ───────────────────────────────────────────────────────────
@@ -173,11 +234,12 @@ export const handleUsage: Handler = async (req, env) => {
   const ticket   = url.searchParams.get('ticket') ?? 'all'
 
   const f = { userId: resolveUserId(user, url, env.ADMIN_EMAIL), days, project, model, machine, category, ticket }
-  const [daily, totals, agentCalls, dailyAgentCalls] = await Promise.all([
+  const [daily, totals, agentCalls, dailyAgentCalls, cacheReads] = await Promise.all([
     queryDailyUsage(env.DB, f),
     queryTotals(env.DB, f),
     queryAgentCalls(env.DB, f),
     queryDailyAgentCalls(env.DB, f),
+    queryCacheReadByModel(env.DB, f),
   ])
 
   // Previous period: the equivalent window immediately before the current one.
@@ -189,7 +251,7 @@ export const handleUsage: Handler = async (req, env) => {
   }
   const totalsPrev = await queryTotals(env.DB, prevF)
 
-  return json({ daily, totals, totalsPrev, agent_calls: agentCalls.agent_calls, sessions_with_agents: agentCalls.sessions_with_agents, daily_agent_calls: dailyAgentCalls })
+  return json({ daily, totals, totalsPrev, agent_calls: agentCalls.agent_calls, sessions_with_agents: agentCalls.sessions_with_agents, daily_agent_calls: dailyAgentCalls, cache_savings_usd: cacheSavings(cacheReads) })
 }
 
 // ─── GET /api/categories ──────────────────────────────────────────────────────
@@ -311,7 +373,8 @@ export const handleFilters: Handler = async (req, env) => {
     queryDistinct(env.DB, effectiveUserId, 'machine'),
     queryTickets(env.DB, effectiveUserId),
   ])
-  return json({ projects, models, machines, tickets })
+  const unpriced_models = models.filter(m => !priceFor(m))
+  return json({ projects, models, machines, tickets, pricing: PRICING, unpriced_models })
 }
 
 // ─── Sync token management ────────────────────────────────────────────────────

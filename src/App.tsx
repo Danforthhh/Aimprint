@@ -4,11 +4,11 @@ import { auth } from './services/firebase'
 import {
   fetchUsage, fetchCategories, fetchSidechain,
   fetchBreakdown, fetchSessions, fetchFilters, downloadCsv,
-  fetchCategoryTrend, fetchAdminUsers,
+  fetchCategoryTrend, fetchAdminUsers, fetchTrends, fetchSubagents, fetchContext,
 } from './services/api'
 import type {
   FilterState, FiltersData, DayUsage, Totals,
-  CategoryItem, DimItem, SubagentItem, Session, Category,
+  CategoryItem, DimItem, SubagentItem, Session, Category, Period, TrendPoint, SubagentsData, ContextData,
 } from './types'
 import { DEFAULT_FILTERS } from './types'
 
@@ -28,6 +28,11 @@ import AgentCallsCard      from './components/AgentCallsCard'
 import CostSimulatorCard  from './components/CostSimulatorCard'
 import TopSessionsCard    from './components/TopSessionsCard'
 import SessionTable       from './components/SessionTable'
+import SubagentShareChart from './components/SubagentShareChart'
+import SessionSpreadChart from './components/SessionSpreadChart'
+import EfficiencyCharts   from './components/EfficiencyCharts'
+import SubagentTypesCard  from './components/SubagentTypesCard'
+import ContextCard        from './components/ContextCard'
 
 const EMPTY_TOTALS: Totals = { input: 0, output: 0, cache_read: 0, cache_creation: 0, cost_usd: 0, requests: 0, sessions: 0 }
 const ADMIN_EMAIL = import.meta.env.VITE_ADMIN_EMAIL as string | undefined
@@ -47,7 +52,9 @@ export default function App() {
 
   // Filter state
   const [filters, setFilters]         = useState<FilterState>(DEFAULT_FILTERS)
-  const [filtersData, setFiltersData] = useState<FiltersData>({ projects: [], models: [], machines: [], tickets: [] })
+  const [filtersData, setFiltersData] = useState<FiltersData>({ projects: [], models: [], machines: [], tickets: [], pricing: {}, unpriced_models: [] })
+  const [periodPick, setPeriodPick] = useState<Period | null>(null)  // trend granularity; null = derive from days
+  const period: Period = periodPick ?? (filters.days > 0 && filters.days <= 30 ? 'day' : 'week')
 
   // Data
   const [daily,           setDaily]          = useState<DayUsage[]>([])
@@ -64,6 +71,10 @@ export default function App() {
   const [dailyAgentCalls,     setDailyAgentCalls]     = useState<{ date: string; agent_calls: number }[]>([])
   const [sessions,            setSessions]            = useState<Session[]>([])
   const [topSessions,         setTopSessions]         = useState<Session[]>([])
+  const [trends,      setTrends]      = useState<TrendPoint[]>([])
+  const [cacheSavings, setCacheSavings] = useState(0)
+  const [subagents,   setSubagents]   = useState<SubagentsData | null>(null)
+  const [contextData, setContextData] = useState<ContextData | null>(null)
   const [loading,    setLoading]    = useState(false)
   const [error,      setError]      = useState('')
 
@@ -100,7 +111,7 @@ export default function App() {
     setError('')
     const viewAs = viewAsUser?.user_id
     try {
-      const [usage, cats, side, proj, mod, mach, sess, top, fdata, trend] = await Promise.all([
+      const [usage, cats, side, proj, mod, mach, sess, top, fdata, trend, subs] = await Promise.all([
         fetchUsage(filters, viewAs),
         fetchCategories(filters, viewAs),
         fetchSidechain(filters, viewAs),
@@ -111,6 +122,7 @@ export default function App() {
         fetchSessions(filters, 10, 0, 'cost_desc', viewAs),
         fetchFilters(viewAs),
         fetchCategoryTrend(filters, viewAs),
+        fetchSubagents(filters, viewAs),
       ])
       if (gen !== loadGenRef.current) return  // filter changed while fetching — discard stale results
       setDaily(usage.daily)
@@ -128,6 +140,8 @@ export default function App() {
       setSessions(sess.sessions)
       setTopSessions(top.sessions)
       setFiltersData(fdata)
+      setSubagents(subs)
+      setCacheSavings(usage.cache_savings_usd ?? 0)
     } catch (e) {
       if (gen !== loadGenRef.current) return
       setError(e instanceof Error ? e.message : 'Failed to load data')
@@ -136,9 +150,29 @@ export default function App() {
     }
   }, [user, filters, viewAsUser])
 
+  // Period-driven views load apart, so flipping Day/Week/Month costs 2 requests, not the whole dashboard.
+  const trendGenRef = useRef(0)
+  const loadTrendData = useCallback(async () => {
+    if (!user) return
+    const gen = ++trendGenRef.current
+    const viewAs = viewAsUser?.user_id
+    try {
+      const [tr, ctx] = await Promise.all([fetchTrends(filters, period, viewAs), fetchContext(filters, period, viewAs)])
+      if (gen !== trendGenRef.current) return
+      setTrends(tr.periods)
+      setContextData(ctx)
+    } catch (e) {
+      if (gen === trendGenRef.current) setError(e instanceof Error ? e.message : 'Failed to load trends')
+    }
+  }, [user, filters, viewAsUser, period])
+
   useEffect(() => {
     if (user && !onboarding) loadData()
   }, [user, onboarding, loadData])
+
+  useEffect(() => {
+    if (user && !onboarding) loadTrendData()
+  }, [user, onboarding, loadTrendData])
 
   function handleCategoryChanged(sessionId: string, category: Category) {
     setSessions(prev => prev.map(s =>
@@ -160,7 +194,7 @@ export default function App() {
       {showAuth && <AuthScreen onClose={() => setShowAuth(false)} />}
     </>
   )
-  if (onboarding) return <OnboardingPage onDone={() => { setOnboarding(false); loadData() }} />
+  if (onboarding) return <OnboardingPage onDone={() => { setOnboarding(false); loadData(); loadTrendData() }} />
 
   return (
     <div className="min-h-screen bg-gray-950">
@@ -206,7 +240,7 @@ export default function App() {
           filtersData={filtersData}
           onChange={setFilters}
           onExport={() => downloadCsv(filters, viewAsUser?.user_id).catch(e => setError(e instanceof Error ? e.message : 'CSV export failed'))}
-          onRefresh={loadData}
+          onRefresh={() => { loadData(); loadTrendData() }}
           loading={loading}
           isAdmin={user?.email === ADMIN_EMAIL}
           adminUsers={adminUsers.filter(u => u.email !== user?.email)}
@@ -221,11 +255,28 @@ export default function App() {
         )}
 
         {/* Summary */}
-        <SummaryCards totals={totals} totalsPrev={totalsPrev} />
+        <SummaryCards totals={totals} totalsPrev={totalsPrev} cacheSavingsUsd={cacheSavings} />
 
         {/* Charts row 1 */}
         <DailyChart data={daily} />
         <CategoryTrendChart data={categoryTrend} />
+        <div className="flex items-center justify-between pt-2">
+          <h2 className="text-base font-semibold text-white">Trends</h2>
+          <div className="flex gap-1">
+            {(['day', 'week', 'month'] as const).map(p => (
+              <button key={p} onClick={() => setPeriodPick(p)} className={`px-3 py-1 rounded-lg text-xs font-medium capitalize transition-colors
+                ${period === p ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400 hover:text-white'}`}>{p}</button>
+            ))}
+          </div>
+        </div>
+        <SubagentShareChart data={trends} />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <SessionSpreadChart data={trends} kind="time" />
+          <SessionSpreadChart data={trends} kind="cost" />
+        </div>
+        <EfficiencyCharts data={trends} />
+        <SubagentTypesCard data={subagents} totalCost={totals.cost_usd ?? 0} />
+        <ContextCard data={contextData} />
 
         {/* Charts row 2 */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -236,7 +287,7 @@ export default function App() {
         {/* Cost simulator + pricing reference */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <CostSimulatorCard totalCostUsd={totals.cost_usd ?? 0} categories={categories} />
-          <PricingReferenceCard />
+          <PricingReferenceCard pricing={filtersData.pricing ?? {}} unpriced={filtersData.unpriced_models ?? []} />
         </div>
 
         {/* Charts row 3 */}

@@ -6,6 +6,14 @@ interface Props {
   sessions: Session[]
 }
 
+function dates(s: Session): string {
+  const first = s.first_date ?? s.date
+  const last  = s.last_date ?? s.date
+  return first === last ? first : `${first.slice(5)}→${last.slice(5)}`
+}
+
+const TD = 'py-2 pr-4 text-xs text-gray-400 whitespace-nowrap'
+
 export default function TopSessionsCard({ sessions }: Props) {
   if (sessions.length === 0) {
     return (
@@ -23,7 +31,7 @@ export default function TopSessionsCard({ sessions }: Props) {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-gray-800">
-              {['#', 'Date', 'Project', 'Category', 'Tokens', '~Cost'].map(h => (
+              {['#', 'Session', 'Dates', 'Project', 'Category', 'Tokens', '~Cost', 'Agents', 'Sub-$', 'Sub-%'].map(h => (
                 <th key={h} className="text-left text-xs text-gray-500 uppercase tracking-wider pb-2 pr-4 whitespace-nowrap">{h}</th>
               ))}
             </tr>
@@ -31,27 +39,31 @@ export default function TopSessionsCard({ sessions }: Props) {
           <tbody>
             {sessions.map((s, i) => {
               const color = CATEGORY_COLORS[s.category] ?? '#6b7280'
+              const title = s.title || s.session_id.slice(0, 8)
+              const sub = s.sub_cost_usd ?? 0
               return (
                 <tr key={s.session_id} className="border-b border-gray-800/50 hover:bg-gray-800/30">
                   <td className="py-2 pr-4 text-xs text-gray-600 font-mono">{i + 1}</td>
-                  <td className="py-2 pr-4 text-xs text-gray-400 whitespace-nowrap">{s.date}</td>
+                  <td className="py-2 pr-4 text-xs text-gray-200 max-w-[260px] truncate" title={`${title}\n${s.session_id}`}>
+                    {title}
+                  </td>
+                  <td className={TD}>{dates(s)}</td>
                   <td className="py-2 pr-4 text-xs text-gray-300 max-w-[140px] truncate" title={s.project}>
                     {s.project}
                   </td>
                   <td className="py-2 pr-4">
                     <span
-                      className="text-xs px-2 py-0.5 rounded-full font-medium"
+                      className="text-xs px-2 py-0.5 rounded-full font-medium whitespace-nowrap"
                       style={{ backgroundColor: `${color}22`, color }}
                     >
                       {CATEGORY_LABELS[s.category] ?? s.category}
                     </span>
                   </td>
-                  <td className="py-2 pr-4 text-xs text-gray-300 whitespace-nowrap font-medium">
-                    {fmtTokens(s.tokens, true)}
-                  </td>
-                  <td className="py-2 text-xs text-gray-400 whitespace-nowrap">
-                    {fmtCost(s.cost_usd)}
-                  </td>
+                  <td className={`${TD} text-gray-300 font-medium`}>{fmtTokens(s.tokens, true)}</td>
+                  <td className={TD}>{fmtCost(s.cost_usd)}</td>
+                  <td className={TD}>{s.agents ? s.agents : '–'}</td>
+                  <td className={TD}>{fmtCost(sub)}</td>
+                  <td className={TD}>{sub > 0 && s.cost_usd > 0 ? `${Math.round((sub / s.cost_usd) * 100)}%` : '–'}</td>
                 </tr>
               )
             })}

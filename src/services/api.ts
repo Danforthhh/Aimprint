@@ -2,7 +2,7 @@ import { getIdToken } from 'firebase/auth'
 import { auth } from './firebase'
 import type {
   DayUsage, Totals, CategoryItem, DimItem, SubagentItem,
-  Session, FiltersData, FilterState,
+  Session, FiltersData, FilterState, Period, TrendPoint, SubagentsData, ContextData,
 } from '../types'
 
 
@@ -61,6 +61,7 @@ export async function fetchUsage(f: FilterState, viewAs?: string): Promise<{
   agent_calls: number
   sessions_with_agents: number
   daily_agent_calls: { date: string; agent_calls: number }[]
+  cache_savings_usd?: number
 }> {
   return apiFetch(`/api/usage${qs(f, viewAs)}`)
 }
@@ -74,6 +75,18 @@ export async function fetchCategoryTrend(
   viewAs?: string,
 ): Promise<{ data: Array<{ week: string; category: string; tokens: number; cost_usd: number }> }> {
   return apiFetch(`/api/category-trend${qs(f, viewAs)}`)
+}
+
+export async function fetchTrends(f: FilterState, period: Period, viewAs?: string): Promise<{ periods: TrendPoint[] }> {
+  return apiFetch(`/api/trends${qs(f, viewAs)}&period=${period}`)
+}
+
+export async function fetchSubagents(f: FilterState, viewAs?: string): Promise<SubagentsData> {
+  return apiFetch(`/api/subagents${qs(f, viewAs)}`)
+}
+
+export async function fetchContext(f: FilterState, period: Period, viewAs?: string): Promise<ContextData> {
+  return apiFetch(`/api/context${qs(f, viewAs)}&period=${period}`)
 }
 
 export async function fetchSidechain(f: FilterState, viewAs?: string): Promise<{ data: SubagentItem[] }> {
